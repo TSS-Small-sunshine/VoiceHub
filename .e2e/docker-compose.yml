@@ -1,0 +1,56 @@
+name: voicehub-e2e
+
+# E2E 测试用：Postgres + MinIO（公有/私有两个桶）+ VoiceHub 应用
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    environment:
+      POSTGRES_USER: voicehub
+      POSTGRES_PASSWORD: voicehub_e2e_pw
+      POSTGRES_DB: voicehub
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U voicehub -d voicehub"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  minio:
+    image: ${MINIO_IMAGE:-minio/minio:latest}
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: voicehub
+      MINIO_ROOT_PASSWORD: voicehub_e2e_pw
+      MINIO_API_CORS_ALLOW_ORIGIN: "http://127.0.0.1:3000,http://localhost:3000"
+    volumes:
+      - miniodata:/data
+  minio-init:
+    image: ${MC_IMAGE:-minio/mc:latest}
+    depends_on:
+      - minio
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for i in $(seq 1 60); do mc alias set local http://minio:9000 voicehub voicehub_e2e_pw && break; sleep 2; done
+        mc mb -p local/voicehub-public || true
+        mc mb -p local/voicehub-private || true
+        mc anonymous set download local/voicehub-public || true
+        echo "minio buckets ready"
+  voicehub:
+    image: ${VOICEHUB_IMAGE:?VOICEHUB_IMAGE is required}
+    environment:
+      DATABASE_URL: postgresql://voicehub:voicehub_e2e_pw@postgres:5432/voicehub
+      JWT_SECRET: e2e-jwt-secret-not-for-production
+      NODE_ENV: production
+      PORT: "3000"
+      NUXT_PUBLIC_HOST: http://127.0.0.1:3000
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  miniodata:
